@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+"""
 依赖：Python 3.8+、requests
 """
 from __future__ import annotations
