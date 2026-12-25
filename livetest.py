@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""酒店 IPTV 接口探测、测速与导出（itv_all.py 重构版）。
-
-流程：
-  1. 读取手工维护的目标列表（固定 IP:端口），不依赖 FOFA 和 Selenium。
-  2. 对每个目标探测多种接口类型，按响应内容自动识别 JSON / 文本 / m3u 格式。
-  3. 汇总去重频道，多线程下载首个视频分片测速；组播地址经 udpxy 转换后再测速。
-  4. 输出 TVBox 格式的 itvlist.txt 和 itvlist.m3u。
 
 依赖：Python 3.8+、requests
 """
