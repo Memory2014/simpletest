@@ -102,7 +102,7 @@ class TSStreamChecker:
     def __init__(self, 
                  buffer_size: int = 8192, 
                  check_duration: int = 5,             #  ：5秒
-                 response_time_threshold: int = 120,  # 放宽响应时间阈值(毫秒)
+                 response_time_threshold: int = 2000,  # 放宽响应时间阈值(毫秒)
                  request_timeout: int = 5):           # 降低请求超时时间(秒)
         """
         TS流检测模块初始化
