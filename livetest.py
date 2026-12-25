@@ -32,6 +32,7 @@ from requests.exceptions import RequestException
 # 58.20.89.235:8089 42.48.45.143:808 175.0.65.10:8082  119.39.70.105:808 42.48.49.205:808  220.168.79.68:8082 
 
 TARGETS = [
+  "123.159.70.169:85",
   "113.218.242.49:9002",
   "113.218.242.46:9002",
   "220.168.77.153:8082",
@@ -63,7 +64,7 @@ class ProbeType:
 
 
 PROBE_TYPES = [
-    # ssili126/tv 仓库中使用的两种频道列表接口
+    ProbeType("txiptv-tsfile", "/tsfile/live/1000.json?key=txiptv"),
     ProbeType("txiptv", "/iptv/live/1000.json?key=txiptv"),
     ProbeType("zhgxtv", "/ZHGXTV/Public/json/live_interface.txt", rewrite_host=True),
     # udpxy 中继：用于把 rtp:// udp:// 组播地址转换为可播放的 HTTP 地址
