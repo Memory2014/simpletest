@@ -2,6 +2,11 @@
 # -*- coding: utf-8 -*-
 
 """
+
+sudo apt update && sudo apt install -y python3 python3-pip
+sudo pip3 install "requests>=2.31"
+curl -fsSL https://raw.githubusercontent.com/Memory2014/simpletest/refs/heads/main/livetest.py | python3 - -o /root/itv/out
+
 依赖：Python 3.8+、requests
 """
 from __future__ import annotations
