@@ -23,6 +23,9 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import requests
 from requests.exceptions import RequestException
 
+TARGET_URLS = [
+    "https://raw.githubusercontent.com/Memory2014/simpletest/refs/heads/main/targets.txt",
+]
 # ---------------------------------------------------------------------------
 # 目标列表：固定 IP 和端口，格式为 "IP:端口"（也可用 -t / -f 传入）
 # ---------------------------------------------------------------------------
@@ -54,6 +57,17 @@ TARGETS = [
 #   is_list       True 表示频道列表，False 表示只做识别（如 udpxy）
 # ---------------------------------------------------------------------------
 
+ONLINE_TIMEOUT = 15           # 获取在线目标列表的超时（秒）
+MAX_TARGET_LIST_BYTES = 1024 * 1024
+
+# ---------------------------------------------------------------------------
+# 接口类型
+#   path          探测路径
+#   rewrite_host  频道列表里的绝对地址是否替换为当前目标的主机和端口
+#   marker        响应正文必须包含的标记（不区分大小写），为空则不检查
+#   is_list       True 表示频道列表，False 表示只做识别（如 udpxy）
+# ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class ProbeType:
@@ -65,8 +79,10 @@ class ProbeType:
 
 
 PROBE_TYPES = [
-    ProbeType("txiptv-tsfile", "/tsfile/live/1000.json?key=txiptv"),
+    # ssili126/tv 仓库中使用的两种频道列表接口
     ProbeType("txiptv", "/iptv/live/1000.json?key=txiptv"),
+    # 同类系统的另一种前缀（由频道地址 /tsfile/live/xxx.m3u8?key=txiptv 推断，未在真实设备上验证）
+    ProbeType("txiptv-tsfile", "/tsfile/live/1000.json?key=txiptv"),
     ProbeType("zhgxtv", "/ZHGXTV/Public/json/live_interface.txt", rewrite_host=True),
     # udpxy 中继：用于把 rtp:// udp:// 组播地址转换为可播放的 HTTP 地址
     ProbeType("udpxy", "/status/", marker="udpxy", is_list=False),
@@ -94,9 +110,7 @@ CHANNEL_LIMIT = 8             # 每个频道最多保留的线路数
 CHUNK_SIZE = 64 * 1024
 SNIFF_BYTES = 4096
 
-OUTPUT_TXT = "itvlist.txt"
 OUTPUT_M3U = "itvlist.m3u"
-CATEGORIES = ("央视频道", "卫视频道", "其他频道")
 
 TARGET_RE = re.compile(r"^[A-Za-z0-9.\-]+:\d{1,5}$")
 MULTICAST_RE = re.compile(r"^(udp|rtp)://@?(\d{1,3}(?:\.\d{1,3}){3}:\d+)", re.I)
@@ -519,14 +533,16 @@ def speed_test(channels: List[Channel], workers: int, timeout: float) -> tuple:
 # ---------------------------------------------------------------------------
 # 输出
 # ---------------------------------------------------------------------------
-def category_of(name: str) -> Optional[str]:
-    if "CCTV" in name:
-        return "央视频道"
-    if "卫视" in name:
-        return "卫视频道"
-    if "测试" in name:
-        return None
-    return "其他频道"
+def group_title(channel: ScoredChannel) -> str:
+    """分组名：频道地址的 IP（不含端口）。"""
+    return urlsplit(channel.url).hostname or ""
+
+
+def group_sort_key(title: str) -> tuple:
+    parts = title.split(".")
+    if len(parts) == 4 and all(part.isdigit() for part in parts):
+        return (tuple(int(part) for part in parts), "")  # IPv4 按数值大小排序
+    return ((float("inf"),), title)
 
 
 def sort_key(channel: ScoredChannel) -> tuple:
@@ -535,34 +551,31 @@ def sort_key(channel: ScoredChannel) -> tuple:
 
 
 def select_channels(results: List[ScoredChannel], limit: int) -> List[ScoredChannel]:
-    ordered = sorted(results, key=sort_key)
+    """每个频道名最多保留 limit 条线路；名称含"测试"的频道不输出。"""
     selected = []
-    for category in CATEGORIES:
-        counters: Counter = Counter()
-        for channel in ordered:
-            if category_of(channel.name) != category:
-                continue
-            if counters[channel.name] >= limit:
-                continue
-            counters[channel.name] += 1
-            selected.append(channel)
+    counters: Counter = Counter()
+    for channel in sorted(results, key=sort_key):
+        if "测试" in channel.name:
+            continue
+        if counters[channel.name] >= limit:
+            continue
+        counters[channel.name] += 1
+        selected.append(channel)
     return selected
 
 
-def write_outputs(channels: List[ScoredChannel], output_dir: str) -> None:
-    txt_path = os.path.join(output_dir, OUTPUT_TXT)
-    m3u_path = os.path.join(output_dir, OUTPUT_M3U)
+def write_m3u(channels: List[ScoredChannel], output_dir: str) -> int:
+    """按 IP 分组写入 m3u 文件，返回分组数。"""
+    groups: Dict[str, List[ScoredChannel]] = {}
+    for channel in channels:
+        groups.setdefault(group_title(channel), []).append(channel)
     os.makedirs(output_dir, exist_ok=True)
-    current = None
-    with open(txt_path, "w", encoding="utf-8") as txt, open(m3u_path, "w", encoding="utf-8") as m3u:
+    with open(os.path.join(output_dir, OUTPUT_M3U), "w", encoding="utf-8") as m3u:
         m3u.write("#EXTM3U\n")
-        for channel in channels:
-            category = category_of(channel.name)
-            if category != current:
-                txt.write(f"{category},#genre#\n")
-                current = category
-            txt.write(f"{channel.name},{channel.url}\n")
-            m3u.write(f'#EXTINF:-1 group-title="{category}",{channel.name}\n{channel.url}\n')
+        for title in sorted(groups, key=group_sort_key):
+            for channel in groups[title]:
+                m3u.write(f'#EXTINF:-1 group-title="{title}",{channel.name}\n{channel.url}\n')
+    return len(groups)
 
 
 # ---------------------------------------------------------------------------
@@ -576,20 +589,49 @@ def normalize_target(raw: str) -> str:
     return target
 
 
+def parse_target_lines(text: str) -> List[str]:
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+
+
+def fetch_online_targets(url: str) -> List[str]:
+    response = requests.get(url, timeout=ONLINE_TIMEOUT, verify=not _insecure)
+    response.raise_for_status()
+    if len(response.content) > MAX_TARGET_LIST_BYTES:
+        raise ValueError(f"目标列表过大：{len(response.content)} 字节")
+    return parse_target_lines(decode_text(response.content))
+
+
 def load_targets(args: argparse.Namespace) -> List[str]:
-    raw_targets = list(args.target or [])
-    if args.target_file:
-        with open(args.target_file, encoding="utf-8") as file:
-            raw_targets += [line.strip() for line in file if line.strip() and not line.startswith("#")]
-    if not raw_targets:
-        raw_targets = TARGETS
-    return list(dict.fromkeys(normalize_target(t) for t in raw_targets))
+    if args.target or args.target_file or args.target_url:
+        raw_targets = list(args.target or [])
+        if args.target_file:
+            with open(args.target_file, encoding="utf-8") as file:
+                raw_targets += parse_target_lines(file.read())
+        for url in args.target_url or []:
+            raw_targets += fetch_online_targets(url)
+        return list(dict.fromkeys(normalize_target(t) for t in raw_targets))
+
+    online_targets = []
+    for url in TARGET_URLS:
+        try:
+            online_targets += fetch_online_targets(url)
+        except (RequestException, ValueError) as error:
+            print(f"警告：在线目标列表 {url} 获取失败：{error}", file=sys.stderr, flush=True)
+    if online_targets:
+        print(f"从在线地址获取到 {len(online_targets)} 个目标", flush=True)
+        return list(dict.fromkeys(normalize_target(t) for t in online_targets))
+
+    if not TARGETS:
+        raise ValueError("没有可用的目标：在线目标列表为空或获取失败，且脚本内 TARGETS 为空")
+    print("警告：使用脚本内置的 TARGETS", file=sys.stderr, flush=True)
+    return list(dict.fromkeys(normalize_target(t) for t in TARGETS))
 
 
 def parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="酒店 IPTV 接口探测、测速与导出")
     parser.add_argument("-t", "--target", action="append", help="目标 IP:端口，可重复指定")
     parser.add_argument("-f", "--target-file", help="目标文件，每行一个 IP:端口")
+    parser.add_argument("-u", "--target-url", action="append", help="在线目标列表地址，可重复指定")
     parser.add_argument("-o", "--output-dir", default=".", help="输出目录，默认为当前目录")
     parser.add_argument("--workers", type=int, default=SPEED_WORKERS, help="测速并发数")
     parser.add_argument("--timeout", type=float, default=REQUEST_TIMEOUT, help="单次请求超时（秒）")
@@ -637,10 +679,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     usable, _ = speed_test(channels, args.workers, args.timeout)
     selected = select_channels(usable, args.limit)
-    write_outputs(selected, args.output_dir)
+    group_count = write_m3u(selected, args.output_dir)
     print(
         f"完成：可用 {len(usable)} 个，不可用 {len(channels) - len(usable)} 个，"
-        f"写入 {len(selected)} 条线路到 {args.output_dir}",
+        f"写入 {len(selected)} 条线路（{group_count} 个 IP 分组）到 {args.output_dir}",
         flush=True,
     )
     return 0
@@ -648,3 +690,4 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
